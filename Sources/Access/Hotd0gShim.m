@@ -680,52 +680,95 @@ static NSData *BookmarkFor(NSString *path, NSString **outError) {
 
 static NSDictionary *hd_bookmark_grant(NSString *path);
 
-/// A carrier bookmark plus the two identifier components we must reuse: the
-/// prefix (ignored by the daemon but structurally required) and a real domain.
+/// The FPID's `<blob>` field is base64, so it may itself contain `/`. Splitting
+/// the identifier at the second slash truncates such a blob, and every lookup
+/// forged from it then misses with NSFileProviderErrorDomain -1005 ("the item
+/// does not exist"). Split at the provider instead.
+static NSString *FPIDBlob(NSString *fpid) {
+    if (![fpid isKindOfClass:[NSString class]] || ![fpid hasPrefix:@"fp:/"]) return nil;
+    NSRange provider = [fpid rangeOfString:@"/com." options:0
+                                     range:NSMakeRange(4, fpid.length - 4)];
+    if (provider.location != NSNotFound && provider.location > 4) {
+        return [fpid substringWithRange:NSMakeRange(4, provider.location - 4)];
+    }
+    NSArray *parts = [fpid componentsSeparatedByString:@"/"];
+    if (parts.count >= 4 && [parts[1] length]) return parts[1];
+    return nil;
+}
+
+/// Bookmarks one candidate path and lifts the identifier components out of it.
+static BOOL FPCarrierFrom(NSString *path, NSString *label, NSData **outBookmark,
+                          NSString **outBlob, NSString **outDomain) {
+    NSString *error = nil;
+    NSData *bookmark = BookmarkFor(path, &error);
+    if (!bookmark.length) {
+        L(@"carrier %@: bookmark failed (%@)", label, error ?: @"unknown");
+        return NO;
+    }
+    NSData *record = BMRecordFor(bookmark, 0x2070, NULL);
+    NSString *fpid = record ? [[NSString alloc] initWithData:record encoding:NSUTF8StringEncoding] : nil;
+    NSString *parsed = FPIDBlob(fpid);
+    if (!parsed.length) {
+        L(@"carrier %@: no usable file-provider identifier", label);
+        return NO;
+    }
+    NSArray *parts = [fpid componentsSeparatedByString:@"/"];
+    if (outBookmark) *outBookmark = bookmark;
+    if (outBlob) *outBlob = parsed;
+    if (outDomain) *outDomain = parts.count >= 4 ? parts[3] : @"";
+    L(@"carrier %@: ok (%lu bytes, blob %lu chars)", label,
+      (unsigned long)bookmark.length, (unsigned long)parsed.length);
+    return YES;
+}
+
+/// A carrier bookmark plus the identifier components we must reuse: the prefix
+/// (ignored by the daemon but structurally required) and a real domain.
+///
+/// The app's own Documents folder is tried first. With `UIFileSharingEnabled` it
+/// is a LocalStorage ("On My iPhone") item, so the blob and the LocalStorage
+/// provider that the `fid=` lookups use belong to the same domain — which is
+/// what those lookups resolve against. iCloud Drive stays as the fallback.
 static BOOL FPCarrier(NSData **outBookmark, NSString **outBlob, NSString **outDomain) {
     static NSData *carrier = nil;
     static NSString *blob = nil;
     static NSString *domain = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSString *cloudDocs = @"/private/var/mobile/Library/Mobile Documents/com~apple~CloudDocs";
-        NSString *error = nil;
-        NSData *bookmark = BookmarkFor(cloudDocs, &error);
-        if (!bookmark.length) {
-            // Some builds hide the iCloud path until the process holds an
-            // extension for the parent folder.
-            L(@"carrier: bookmark failed (%@), granting the parent first", error ?: @"unknown");
-            hd_bookmark_grant(@"/private/var/mobile/Library/Mobile Documents");
-            bookmark = BookmarkFor(cloudDocs, &error);
+        NSString *documents = NSSearchPathForDirectoriesInDomains(
+            NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        if (documents.length &&
+            FPCarrierFrom(documents, @"own Documents", &carrier, &blob, &domain)) {
+            return;
         }
-        NSData *record = BMRecordFor(bookmark, 0x2070, NULL);
-        NSString *fpid = record ? [[NSString alloc] initWithData:record encoding:NSUTF8StringEncoding] : nil;
-        NSArray *parts = [fpid componentsSeparatedByString:@"/"];
-        if (parts.count >= 4) {
-            carrier = bookmark;
-            blob = parts[1];
-            domain = parts[3];
-            L(@"carrier: ready (%lu bytes, blob %lu chars)",
-              (unsigned long)bookmark.length, (unsigned long)blob.length);
+
+        NSString *cloudDocs = @"/private/var/mobile/Library/Mobile Documents/com~apple~CloudDocs";
+        if (FPCarrierFrom(cloudDocs, @"iCloud Drive", &carrier, &blob, &domain)) return;
+
+        // Some builds hide the iCloud path until the process holds an
+        // extension for the parent folder.
+        hd_bookmark_grant(@"/private/var/mobile/Library/Mobile Documents");
+        if (FPCarrierFrom(cloudDocs, @"iCloud Drive (parent granted)",
+                          &carrier, &blob, &domain)) {
+            return;
+        }
+
+        // No FileProvider item anywhere: the app's own container works as the
+        // carrier and the daemon never validates the blob (hotd0g README), so a
+        // synthetic one is enough. Mirrors the poc's PrepareCarrier fallback.
+        NSError *ownError = nil;
+        NSData *own = [[NSURL fileURLWithPath:NSHomeDirectory()]
+            bookmarkDataWithOptions:0
+            includingResourceValuesForKeys:nil
+            relativeToURL:nil
+            error:&ownError];
+        if (own.length) {
+            carrier = own;
+            blob = @"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+            domain = @"";
+            L(@"carrier: own container bookmark (%lu bytes, synthetic blob)",
+              (unsigned long)own.length);
         } else {
-            // No iCloud Drive on this device: the app's own container works as the
-            // carrier and the daemon never validates the blob (hotd0g README), so a
-            // synthetic one is enough. Mirrors the poc's PrepareCarrier fallback.
-            NSError *ownError = nil;
-            NSData *own = [[NSURL fileURLWithPath:NSHomeDirectory()]
-                bookmarkDataWithOptions:0
-                includingResourceValuesForKeys:nil
-                relativeToURL:nil
-                error:&ownError];
-            if (own.length) {
-                carrier = own;
-                blob = @"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-                domain = @"";
-                L(@"carrier: own container bookmark (%lu bytes, synthetic blob)",
-                  (unsigned long)own.length);
-            } else {
-                L(@"carrier: no usable file-provider identifier (%@)", error ?: @"missing key 0x2070");
-            }
+            L(@"carrier: no usable file-provider identifier (%@)", ownError ?: @"missing key 0x2070");
         }
     });
     if (!carrier) return NO;
@@ -1042,15 +1085,55 @@ NSDictionary *hd_grant_path(NSString *path) {
     L(@"grant: %@", canonical);
     if ([canonical isEqualToString:@"/private/var/mobile/Library"] ||
         [canonical hasPrefix:@"/private/var/mobile/Library/"]) {
-        NSDictionary *grant = hd_fid_grant(canonical);
-        // FileProvider refuses hidden items such as .facet-backups (EPERM);
-        // the Library token covers every descendant, so fall back to it.
-        if (![grant[@"ok"] boolValue] && !ConnectionLost() &&
-            ![canonical isEqualToString:@"/private/var/mobile/Library"]) {
-            L(@"grant %@ failed (%@), falling back to Library", canonical, grant[@"detail"]);
-            grant = hd_fid_grant(@"/private/var/mobile/Library");
+        // LocalStorage only answers `fid=` lookups for some Library paths; on
+        // iOS 18.5+ the rest come back as NSFileProviderErrorDomain -1005 ("the
+        // item does not exist"), which used to take the whole wallet,
+        // SpringBoard and call-tone tooling down at once. The PhotosFileProvider
+        // traversal reaches the same tree, so both routes are tried and only one
+        // that actually succeeded is returned.
+        NSMutableArray *details = [NSMutableArray array];
+
+        NSDictionary *grant = hd_photos_grant(canonical);
+        if ([grant[@"ok"] boolValue]) return grant;
+        [details addObject:[NSString stringWithFormat:@"photos: %@", grant[@"detail"] ?: @"?"]];
+        if (ConnectionLost()) return grant;
+
+        grant = hd_fid_grant(canonical);
+        if ([grant[@"ok"] boolValue]) {
+            // A handle alone proves nothing: the token has to cover the path.
+            const char *probe = canonical.fileSystemRepresentation;
+            if (probe && access(probe, R_OK) == 0) return grant;
+            [details addObject:@"localstorage: the token does not open the path"];
+        } else {
+            [details addObject:[NSString stringWithFormat:@"localstorage: %@", grant[@"detail"] ?: @"?"]];
         }
-        return grant;
+        if (ConnectionLost()) {
+            return @{ @"ok": @NO, @"stage": @"interrupted",
+                      @"detail": @"the XPC connection was interrupted" };
+        }
+
+        // FileProvider refuses hidden items such as .facet-backups (EPERM), and
+        // a per-directory lookup can miss even when Library itself resolves: the
+        // Library token covers every descendant, so fall back to it.
+        if (![canonical isEqualToString:@"/private/var/mobile/Library"]) {
+            L(@"grant %@ failed (%@), falling back to Library", canonical,
+              [details componentsJoinedByString:@", "]);
+
+            grant = hd_photos_grant(@"/private/var/mobile/Library");
+            if ([grant[@"ok"] boolValue]) return grant;
+            [details addObject:[NSString stringWithFormat:@"photos(library): %@",
+                                grant[@"detail"] ?: @"?"]];
+
+            if (!ConnectionLost()) {
+                grant = hd_fid_grant(@"/private/var/mobile/Library");
+                if ([grant[@"ok"] boolValue]) return grant;
+                [details addObject:[NSString stringWithFormat:@"localstorage(library): %@",
+                                    grant[@"detail"] ?: @"?"]];
+            }
+        }
+
+        return @{ @"ok": @NO, @"stage": @"grant",
+                  @"detail": [details componentsJoinedByString:@", "] };
     }
     if ([canonical isEqualToString:@"/private/var/mobile/Media"] ||
         [canonical hasPrefix:@"/private/var/mobile/Media/"] ||
