@@ -474,7 +474,7 @@
 					"@executable_path/Frameworks",
 				);
 				OTHER_LDFLAGS = "-Wl,-no_compact_unwind";
-				PRODUCT_BUNDLE_IDENTIFIER = com.huami.facet;
+				PRODUCT_BUNDLE_IDENTIFIER = app.strawberry8736.bamboo1530;
 				PRODUCT_NAME = Facet;
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = "Sources/Access/CardFace-Bridging-Header.h";
@@ -567,7 +567,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				OTHER_LDFLAGS = "-Wl,-no_compact_unwind";
-				PRODUCT_BUNDLE_IDENTIFIER = com.huami.facet.Widgets;
+				PRODUCT_BUNDLE_IDENTIFIER = app.strawberry8736.bamboo1530.Widgets;
 				PRODUCT_NAME = FacetWidgets;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -593,7 +593,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				OTHER_LDFLAGS = "-Wl,-no_compact_unwind";
-				PRODUCT_BUNDLE_IDENTIFIER = com.huami.facet.Widgets;
+				PRODUCT_BUNDLE_IDENTIFIER = app.strawberry8736.bamboo1530.Widgets;
 				PRODUCT_NAME = FacetWidgets;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -681,7 +681,7 @@
 					"@executable_path/Frameworks",
 				);
 				OTHER_LDFLAGS = "-Wl,-no_compact_unwind";
-				PRODUCT_BUNDLE_IDENTIFIER = com.huami.facet;
+				PRODUCT_BUNDLE_IDENTIFIER = app.strawberry8736.bamboo1530;
 				PRODUCT_NAME = Facet;
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = "Sources/Access/CardFace-Bridging-Header.h";
